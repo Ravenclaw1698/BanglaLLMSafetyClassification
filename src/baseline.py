@@ -72,7 +72,6 @@ def run_baselines(data_dir: Path, output_dir: Path, phase: str = "dev-test", see
         class_weight="balanced",
         max_iter=1000,
         random_state=seed,
-        n_jobs=-1,
     )
     lr.fit(X_tr, y_tr)
     p_dev_lr = lr.predict_proba(X_dv).astype(np.float32)

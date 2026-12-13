@@ -7,9 +7,14 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-import torch
 from sklearn.model_selection import StratifiedGroupKFold
-from torch.utils.data import Dataset
+
+try:
+    import torch
+    from torch.utils.data import Dataset
+except ImportError:  # Allow CPU-only EDA/baseline/ensemble scripts to run without PyTorch
+    torch = None  # type: ignore
+    Dataset = object  # type: ignore
 
 # Optional official csebuetnlp normalizer (used if installed)
 try:
@@ -88,7 +93,7 @@ def make_stratified_group_folds(
     return folds
 
 
-def compute_class_weights(labels: np.ndarray, num_classes: int = 4, power: float = 0.5) -> torch.Tensor:
+def compute_class_weights(labels: np.ndarray, num_classes: int = 4, power: float = 0.5):
     """Compute smoothed inverse-frequency class weights: (N / (K * count_c)) ** power."""
     counts = np.bincount(labels, minlength=num_classes).astype(np.float64)
     counts = np.maximum(counts, 1.0)
@@ -145,7 +150,7 @@ class DynamicPaddingCollator:
     def __init__(self, pad_token_id: int) -> None:
         self.pad_token_id = pad_token_id
 
-    def __call__(self, batch: List[Dict[str, object]]) -> Dict[str, torch.Tensor]:
+    def __call__(self, batch: List[Dict[str, object]]) -> Dict[str, object]:
         max_len = max(len(x["input_ids"]) for x in batch)
         bsz = len(batch)
         input_ids = torch.full((bsz, max_len), self.pad_token_id, dtype=torch.long)
