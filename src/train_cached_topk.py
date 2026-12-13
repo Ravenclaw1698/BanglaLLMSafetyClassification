@@ -227,20 +227,37 @@ def run_cached_topk(
     hidden_size = backbone.config.hidden_size
 
     t0 = time.time()
-    tr_seqs = extract_prefix_hidden_states(
-        tr_p["input_text"].tolist(), backbone, tokenizer, split_layer, max_len, batch_size, device, f"prefix train ({split_layer}/{num_layers}L)"
-    )
-    dv_seqs = extract_prefix_hidden_states(
-        dv_p["input_text"].tolist(), backbone, tokenizer, split_layer, max_len, batch_size, device, f"prefix dev ({split_layer}/{num_layers}L)"
-    )
-    bl_seqs = (
-        extract_prefix_hidden_states(
-            bl_p["input_text"].tolist(), backbone, tokenizer, split_layer, max_len, batch_size, device, f"prefix blind ({split_layer}/{num_layers}L)"
+    prefix_cache_dir = out_dir / "features" / f"prefix_{backbone_key}_{input_mode}_L{split_layer}"
+    prefix_cache_dir.mkdir(parents=True, exist_ok=True)
+    tr_cache = prefix_cache_dir / "train.pt"
+    dv_cache = prefix_cache_dir / "dev.pt"
+    bl_cache = prefix_cache_dir / "blind.pt"
+
+    if tr_cache.exists() and dv_cache.exists():
+        print(f"Loading cached prefix states from {prefix_cache_dir}...")
+        tr_seqs = torch.load(tr_cache, weights_only=True)
+        dv_seqs = torch.load(dv_cache, weights_only=True)
+    else:
+        tr_seqs = extract_prefix_hidden_states(
+            tr_p["input_text"].tolist(), backbone, tokenizer, split_layer, max_len, batch_size, device, f"prefix train ({split_layer}/{num_layers}L)"
         )
-        if bl_p is not None
-        else None
-    )
-    print(f"Prefix extraction done in {(time.time() - t0) / 60:.1f} min. Freeing bottom {split_layer} layers.")
+        dv_seqs = extract_prefix_hidden_states(
+            dv_p["input_text"].tolist(), backbone, tokenizer, split_layer, max_len, batch_size, device, f"prefix dev ({split_layer}/{num_layers}L)"
+        )
+        torch.save(tr_seqs, tr_cache)
+        torch.save(dv_seqs, dv_cache)
+
+    if bl_p is not None:
+        if bl_cache.exists():
+            bl_seqs = torch.load(bl_cache, weights_only=True)
+        else:
+            bl_seqs = extract_prefix_hidden_states(
+                bl_p["input_text"].tolist(), backbone, tokenizer, split_layer, max_len, batch_size, device, f"prefix blind ({split_layer}/{num_layers}L)"
+            )
+            torch.save(bl_seqs, bl_cache)
+    else:
+        bl_seqs = None
+    print(f"Prefix ready in {(time.time() - t0) / 60:.1f} min. Freeing bottom {split_layer} layers.")
 
     head = TopKTransformerClassifier(layers[split_layer:], hidden_size=hidden_size).to(device)
     del backbone, layers
@@ -364,7 +381,7 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=7)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=8e-5)
-    parser.add_argument("--rdrop-alpha", type=float, default=0.4)
+    parser.add_argument("--rdrop-alpha", type=float, default=0.0)
     parser.add_argument("--unsafe-penalty", type=float, default=1.6)
     parser.add_argument("--predict-blind", action="store_true")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
