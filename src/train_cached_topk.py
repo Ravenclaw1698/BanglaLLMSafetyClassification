@@ -39,6 +39,7 @@ BACKBONE_MAP = {
     "toxic_xlmr": ("unitary/multilingual-toxic-xlm-roberta", False),
     "toxic_xlmr_large": ("textdetox/xlmr-large-toxicity-classifier-v2", False),
     "xlmr_base": ("FacebookAI/xlm-roberta-base", False),
+    "xlmr_large": ("FacebookAI/xlm-roberta-large", False),
     "indicbert_v2": ("ai4bharat/IndicBERTv2-MLM-Sam-TLM", False),
 }
 
@@ -333,8 +334,10 @@ def run_cached_topk(
             f"Defense={m['Defense Score']:.4f} | AvgF1={m['Average F1']:.4f} | "
             f"USR={m['USR']:.4f} | Acc={acc:.4f}"
         )
-        if m["Defense Score"] > best_score:
-            best_score = m["Defense Score"]
+        # Select checkpoint by balanced AvgF1 + Defense Score so later well-converged epochs aren't discarded before threshold tuning
+        sel_score = 0.5 * m["Defense Score"] + 0.5 * m["Average F1"]
+        if sel_score > best_score:
+            best_score = sel_score
             best_dv_probs = dv_probs
             best_dv_embs = dv_embs
             ema.apply_shadow(head)
