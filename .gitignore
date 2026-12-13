@@ -16,6 +16,7 @@ outputs/preds/
 outputs/features/
 outputs/*.zip
 outputs/train_with_pseudo.csv
+catboost_info/
 *.pt
 *.pth
 *.bin
