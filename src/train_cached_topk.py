@@ -39,6 +39,7 @@ BACKBONE_MAP = {
     "toxic_xlmr": ("unitary/multilingual-toxic-xlm-roberta", False),
     "toxic_xlmr_large": ("textdetox/xlmr-large-toxicity-classifier-v2", False),
     "xlmr_base": ("FacebookAI/xlm-roberta-base", False),
+    "indicbert_v2": ("ai4bharat/IndicBERTv2-MLM-Sam-TLM", False),
 }
 
 
