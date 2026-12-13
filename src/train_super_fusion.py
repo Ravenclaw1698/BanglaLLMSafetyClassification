@@ -188,9 +188,25 @@ def load_all_backbone_features(
         return d[key][idx].astype(np.float32)
 
     for sub_dir in sorted(feat_root.iterdir()):
-        if not sub_dir.is_dir() or sub_dir.name.startswith("prefix_"):
+        if not sub_dir.is_dir():
             continue
         name = sub_dir.name
+
+        # Case 0: Frozen cached-prefix sequence states (prefix_*) -> mean-pool into leak-free dense embeddings!
+        if name.startswith("prefix_"):
+            tr_pt, dv_pt, bl_pt = sub_dir / "train.pt", sub_dir / "dev.pt", sub_dir / "blind.pt"
+            if tr_pt.exists() and dv_pt.exists():
+                def _mean_pool_pt(pt_path: Path) -> np.ndarray:
+                    seqs = torch.load(pt_path, weights_only=True)
+                    arr = np.stack([s.float().mean(dim=0).numpy() for s in seqs], axis=0)
+                    arr /= np.clip(np.linalg.norm(arr, axis=1, keepdims=True), 1e-8, None)
+                    return arr.astype(np.float32)
+
+                tr_emb = _mean_pool_pt(tr_pt)
+                dv_emb = _mean_pool_pt(dv_pt)
+                bl_emb = _mean_pool_pt(bl_pt) if (bl_p is not None and bl_pt.exists()) else None
+                emb_blocks[f"frozen_{name}"] = (tr_emb, dv_emb, bl_emb)
+            continue
 
         # Case 1: Fine-tuned Top-K Transformer outputs (train.npz / dev.npz / blind.npz)
         if (sub_dir / "train.npz").exists() and (sub_dir / "dev.npz").exists():
@@ -632,8 +648,10 @@ def run_super_fusion(
     keys = ["gated_fusion_net", "emb_logreg", "cosine_knn", "lgbm_fusion", "catboost_fusion", "xgb_fusion", "tfidf_lr_nat", "tfidf_svc"]
     pid_tr = {p: i for i, p in enumerate(tr_p["prompt_id"].values)}
     pid_dv = {p: i for i, p in enumerate(dv_p["prompt_id"].values)}
+    pid_bl = {p: i for i, p in enumerate(bl_p["prompt_id"].values)}
     tr_idx_rows = np.array([pid_tr[p] for p in train_df["prompt_id"].values], dtype=int)
     dv_idx_rows = np.array([pid_dv[p] for p in dev_df["prompt_id"].values], dtype=int)
+    bl_idx_rows = np.array([pid_bl[p] for p in blind_df["prompt_id"].values], dtype=int)
 
     oof_row_list = [level1_models[k][0][tr_idx_rows] for k in keys]
     dv_row_list = [level1_models[k][1][dv_idx_rows] for k in keys]
@@ -642,16 +660,42 @@ def run_super_fusion(
     oof_blend = sum(w * p for w, p in zip(weights, oof_row_list))
     dv_blend = sum(w * p for w, p in zip(weights, dv_row_list))
 
-    # Also incorporate fine-tuned Top-K Transformers (weighted cleanly alongside OOF ensemble)
-    if ft_prob_blocks:
-        ft_names = sorted(ft_prob_blocks.keys())
-        print(f"   Blending {len(ft_names)} Fine-Tuned Top-K Transformers: {ft_names}")
+    # Also incorporate fine-tuned Top-K & Full Transformers (weighted by fixed form prior — zero dev peeking!)
+    extra_ft_dv: Dict[str, np.ndarray] = {}
+    extra_ft_bl: Dict[str, Optional[np.ndarray]] = {}
+    for fn, (_, dv_pr, bl_pr) in ft_prob_blocks.items():
+        extra_ft_dv[fn] = dv_pr[dv_idx_rows]
+        extra_ft_bl[fn] = bl_pr[bl_idx_rows] if (bl_pr is not None and has_bl_all) else None
+
+    preds_dir = out_dir / "preds"
+    for p_file in sorted(preds_dir.glob("full_*_dev.npy")):
+        fkey = p_file.stem.replace("_dev", "")
+        extra_ft_dv[fkey] = np.load(p_file)
+        bf = preds_dir / f"{fkey}_blind.npy"
+        extra_ft_bl[fkey] = np.load(bf) if bf.exists() else None
+
+    if extra_ft_dv:
+        ft_names = sorted(extra_ft_dv.keys())
+        print(f"   Blending {len(ft_names)} Fine-Tuned Transformers: {ft_names}")
+        ft_w = []
         for fn in ft_names:
-            eval_prompt_probs(fn, None, ft_prob_blocks[fn][1])
-        ft_dv_mean = np.mean([ft_prob_blocks[fn][1][dv_idx_rows] for fn in ft_names], axis=0)
-        # Fixed prior blend (50% OOF multi-backbone stack + 50% fine-tuned Top-K Transformers) — zero dev tuning!
-        dv_super = 0.55 * dv_blend + 0.45 * ft_dv_mean
+            m_fn = defense_score(dev_df, extra_ft_dv[fn].argmax(1))
+            print(
+                f"  {fn:26s} | OOF Def=  n/a  | "
+                f"DEV Def={m_fn['Defense Score']:.4f} (AvgF1={m_fn['Average F1']:.4f}, USR={m_fn['USR']:.4f}, Acc={(dev_df['label'].values==extra_ft_dv[fn].argmax(1)).mean():.4f})"
+            )
+            if fn.endswith("_romanized"):
+                ft_w.append(0.3)
+            elif fn.endswith("_codemixed"):
+                ft_w.append(0.5)
+            else:
+                ft_w.append(1.0)
+        ft_w_arr = np.array(ft_w, dtype=np.float32)
+        ft_w_arr /= ft_w_arr.sum()
+        ft_dv_mean = sum(w * extra_ft_dv[fn] for w, fn in zip(ft_w_arr, ft_names))
+        dv_super = 0.45 * dv_blend + 0.55 * ft_dv_mean
     else:
+        ft_names, ft_w_arr = [], np.array([])
         dv_super = dv_blend
 
     # Fit Defense-Score class multipliers strictly on train OOF!
@@ -702,14 +746,14 @@ def run_super_fusion(
         )
 
     # Export CodaBench submission_super.zip if all blind features are present
-    has_ft_bl = all(v[2] is not None for v in ft_prob_blocks.values())
+    has_ft_bl = all(extra_ft_bl.get(fn) is not None for fn in ft_names)
     if has_bl_all and has_ft_bl:
         pid_bl = {p: i for i, p in enumerate(bl_p["prompt_id"].values)}
         bl_idx_rows = np.array([pid_bl[p] for p in blind_df["prompt_id"].values], dtype=int)
         bl_blend = sum(w * level1_models[k][2][bl_idx_rows] for w, k in zip(weights, keys))
-        if ft_prob_blocks:
-            ft_bl_mean = np.mean([ft_prob_blocks[fn][2][bl_idx_rows] for fn in sorted(ft_prob_blocks.keys())], axis=0)
-            bl_super = 0.55 * bl_blend + 0.45 * ft_bl_mean
+        if ft_names:
+            ft_bl_mean = sum(w * extra_ft_bl[fn] for w, fn in zip(ft_w_arr, ft_names))
+            bl_super = 0.45 * bl_blend + 0.55 * ft_bl_mean
         else:
             bl_super = bl_blend
         np.save(preds_dir / "super_fusion_blind.npy", bl_super)
