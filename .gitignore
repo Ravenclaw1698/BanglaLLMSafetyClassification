@@ -13,6 +13,7 @@ venv/
 # Model checkpoints & large artifacts
 outputs/checkpoints/
 outputs/preds/
+outputs/features/
 outputs/*.zip
 outputs/train_with_pseudo.csv
 *.pt
