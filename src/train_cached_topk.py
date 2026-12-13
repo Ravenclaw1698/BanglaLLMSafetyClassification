@@ -86,7 +86,7 @@ def extract_prefix_hidden_states(
         else:
             h = embeddings(input_ids=input_ids)
 
-        ext_mask = backbone.get_extended_attention_mask(attention_mask, input_ids.shape)
+        ext_mask = (1.0 - attention_mask[:, None, None, :].to(h.dtype)) * -10000.0
         for layer_idx in range(split_layer):
             out = layers[layer_idx](h, attention_mask=ext_mask)
             h = out[0] if isinstance(out, tuple) else out
