@@ -8,6 +8,7 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 from scipy.sparse import hstack
+from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 
@@ -86,30 +87,35 @@ def run_baselines(data_dir: Path, output_dir: Path, phase: str = "dev-test", see
         f"| AvgF1={rep_lr['metrics']['Average F1']:.4f} | USR={rep_lr['metrics']['USR']:.4f}"
     )
 
-    # 3. LightGBM on TF-IDF features
-    print("\nTraining TF-IDF + LightGBM...")
+    # 3. LightGBM on TruncatedSVD(TF-IDF) features (fit strictly on train split, fast & low-variance)
+    print("\nTraining TF-IDF + SVD(128) + LightGBM...")
+    svd = TruncatedSVD(n_components=128, random_state=seed)
+    X_tr_svd = svd.fit_transform(X_tr).astype(np.float32)
+    X_dv_svd = svd.transform(X_dv).astype(np.float32)
+    X_bl_svd = svd.transform(X_bl).astype(np.float32)
+
     gbm = lgb.LGBMClassifier(
         objective="multiclass",
         num_class=4,
-        n_estimators=600,
+        n_estimators=400,
         learning_rate=0.05,
-        num_leaves=63,
-        subsample_for_bin=50000,
-        colsample_bytree=0.7,
+        num_leaves=31,
+        colsample_bytree=0.8,
         subsample=0.8,
+        subsample_freq=1,
         class_weight="balanced",
         random_state=seed,
         n_jobs=-1,
         verbose=-1,
     )
     gbm.fit(
-        X_tr,
+        X_tr_svd,
         y_tr,
-        eval_set=[(X_dv, dev["label"].values)],
-        callbacks=[lgb.early_stopping(50, verbose=False)],
+        eval_set=[(X_dv_svd, dev["label"].values)],
+        callbacks=[lgb.early_stopping(40, verbose=False)],
     )
-    p_dev_gbm = gbm.predict_proba(X_dv).astype(np.float32)
-    p_blind_gbm = gbm.predict_proba(X_bl).astype(np.float32)
+    p_dev_gbm = gbm.predict_proba(X_dv_svd).astype(np.float32)
+    p_blind_gbm = gbm.predict_proba(X_bl_svd).astype(np.float32)
 
     rep_gbm = full_evaluation_report(dev, p_dev_gbm.argmax(1))
     results["tfidf_lgbm"] = rep_gbm["metrics"]
