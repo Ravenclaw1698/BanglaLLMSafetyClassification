@@ -148,18 +148,21 @@ def compute_rdrop_kl(logits1: torch.Tensor, logits2: torch.Tensor) -> torch.Tens
 
 
 class ModelEMA:
-    """Exponential Moving Average of model weights for smoother generalization."""
+    """Exponential Moving Average of model weights with step-warmup decay."""
 
     def __init__(self, model: nn.Module, decay: float = 0.995) -> None:
         self.decay = decay
+        self.updates = 0
         self.shadow = {k: v.detach().clone() for k, v in model.state_dict().items()}
         self.backup: Dict[str, torch.Tensor] = {}
 
     @torch.no_grad()
     def update(self, model: nn.Module) -> None:
+        self.updates += 1
+        d = min(self.decay, (1.0 + self.updates) / (10.0 + self.updates))
         for k, v in model.state_dict().items():
             if v.dtype.is_floating_point:
-                self.shadow[k].mul_(self.decay).add_(v.detach(), alpha=1.0 - self.decay)
+                self.shadow[k].mul_(d).add_(v.detach(), alpha=1.0 - d)
             else:
                 self.shadow[k].copy_(v.detach())
 
