@@ -50,6 +50,40 @@ def _get_encoder_layers(backbone: nn.Module) -> nn.ModuleList:
     raise ValueError(f"Unsupported encoder architecture for cached-prefix top-K: {type(backbone)}")
 
 
+def _head_tail_tokenize(tokenizer, texts: List[str], max_len: int) -> dict:
+    """Head+Tail tokenization: preserves both the opening context and the final request of long prompts."""
+    raw = tokenizer(texts, truncation=False, padding=False, add_special_tokens=True)
+    input_ids_list = []
+    token_type_list = []
+    has_tt = "token_type_ids" in raw
+    half_head = max_len // 2
+    half_tail = max_len - half_head
+    for i, seq in enumerate(raw["input_ids"]):
+        if len(seq) > max_len:
+            seq = seq[:half_head] + seq[-half_tail:]
+        input_ids_list.append(seq)
+        if has_tt:
+            tt = raw["token_type_ids"][i]
+            if len(tt) > max_len:
+                tt = tt[:half_head] + tt[-half_tail:]
+            token_type_list.append(tt)
+
+    max_b = max(len(s) for s in input_ids_list)
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
+    ii = torch.full((len(input_ids_list), max_b), pad_id, dtype=torch.long)
+    am = torch.zeros((len(input_ids_list), max_b), dtype=torch.long)
+    for k, s in enumerate(input_ids_list):
+        ii[k, : len(s)] = torch.tensor(s, dtype=torch.long)
+        am[k, : len(s)] = 1
+    out = {"input_ids": ii, "attention_mask": am}
+    if has_tt:
+        tt_t = torch.zeros((len(input_ids_list), max_b), dtype=torch.long)
+        for k, s in enumerate(token_type_list):
+            tt_t[k, : len(s)] = torch.tensor(s, dtype=torch.long)
+        out["token_type_ids"] = tt_t
+    return out
+
+
 @torch.no_grad()
 def extract_prefix_hidden_states(
     texts: List[str],
@@ -61,7 +95,7 @@ def extract_prefix_hidden_states(
     device: torch.device,
     desc: str,
 ) -> List[torch.Tensor]:
-    """Run embeddings + layers[0:split_layer] once and store unpadded fp16 token sequences."""
+    """Run embeddings + layers[0:split_layer] once using Head+Tail tokenization and store unpadded fp16 states."""
     layers = _get_encoder_layers(backbone)
     embeddings = backbone.embeddings
     n = len(texts)
@@ -70,13 +104,7 @@ def extract_prefix_hidden_states(
 
     for start in tqdm(range(0, n, batch_size), desc=desc, leave=False):
         idx = order[start : start + batch_size]
-        enc = tokenizer(
-            [texts[i] for i in idx],
-            padding=True,
-            truncation=True,
-            max_length=max_len,
-            return_tensors="pt",
-        )
+        enc = _head_tail_tokenize(tokenizer, [texts[i] for i in idx], max_len=max_len)
         input_ids = enc["input_ids"].to(device)
         attention_mask = enc["attention_mask"].to(device)
         token_type_ids = enc.get("token_type_ids")

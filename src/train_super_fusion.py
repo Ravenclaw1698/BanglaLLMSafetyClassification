@@ -383,6 +383,52 @@ def train_gated_fusion_cv(
     return oof, dv_preds, bl_preds
 
 
+def compute_cosine_knn_cv(
+    X_tr: np.ndarray,
+    X_dv: np.ndarray,
+    X_bl: Optional[np.ndarray],
+    y: np.ndarray,
+    folds: np.ndarray,
+    ks: Tuple[int, ...] = (9, 25),
+    temp: float = 0.07,
+) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray]]:
+    """Temperature-scaled Cosine kNN classifier (strict 5-fold CV on train, averaged onto dev/blind)."""
+    def _l2(a: np.ndarray) -> np.ndarray:
+        return a / np.clip(np.linalg.norm(a, axis=1, keepdims=True), 1e-8, None)
+
+    X_tr_n = _l2(X_tr).astype(np.float32)
+    X_dv_n = _l2(X_dv).astype(np.float32)
+    X_bl_n = _l2(X_bl).astype(np.float32) if X_bl is not None else None
+
+    def _knn_probs(Q: np.ndarray, R: np.ndarray, y_r: np.ndarray) -> np.ndarray:
+        sim = Q @ R.T  # (Nq, Nr)
+        out = np.zeros((len(Q), NUM_LABELS), dtype=np.float32)
+        for k in ks:
+            topk_idx = np.argpartition(-sim, kth=k, axis=1)[:, :k]
+            topk_sim = np.take_along_axis(sim, topk_idx, axis=1)
+            w = np.exp((topk_sim - topk_sim.max(axis=1, keepdims=True)) / temp)
+            w /= w.sum(axis=1, keepdims=True)
+            topk_y = y_r[topk_idx]
+            p = np.zeros((len(Q), NUM_LABELS), dtype=np.float32)
+            for c in range(NUM_LABELS):
+                p[:, c] = (w * (topk_y == c)).sum(axis=1)
+            out += p / len(ks)
+        return out
+
+    n_splits = int(folds.max()) + 1
+    oof = np.zeros((len(X_tr), NUM_LABELS), dtype=np.float32)
+    dv_p = np.zeros((len(X_dv), NUM_LABELS), dtype=np.float32)
+    bl_p = np.zeros((len(X_bl), NUM_LABELS), dtype=np.float32) if X_bl_n is not None else None
+
+    for fold in range(n_splits):
+        tr_i, va_i = np.where(folds != fold)[0], np.where(folds == fold)[0]
+        oof[va_i] = _knn_probs(X_tr_n[va_i], X_tr_n[tr_i], y[tr_i])
+        dv_p += _knn_probs(X_dv_n, X_tr_n[tr_i], y[tr_i]) / n_splits
+        if X_bl_n is not None and bl_p is not None:
+            bl_p += _knn_probs(X_bl_n, X_tr_n[tr_i], y[tr_i]) / n_splits
+    return oof, dv_p, bl_p
+
+
 def run_super_fusion(
     data_dir: Path,
     out_dir: Path,
@@ -508,6 +554,11 @@ def run_super_fusion(
     level1_models["emb_logreg"] = (emb_lr_oof, emb_lr_dv, emb_lr_bl)
     eval_prompt_probs("emb_logreg", emb_lr_oof, emb_lr_dv)
 
+    # Learner B2: Multi-Backbone Temperature-Scaled Cosine kNN (captures local corpus clusters!)
+    knn_oof, knn_dv, knn_bl = compute_cosine_knn_cv(X_emb_tr, X_emb_dv, X_emb_bl, y_tr, folds)
+    level1_models["cosine_knn"] = (knn_oof, knn_dv, knn_bl)
+    eval_prompt_probs("cosine_knn", knn_oof, knn_dv)
+
     # Tabular GBDT feature matrix: SVD(96) of embeddings + safety logits + OOF TF-IDF probs + structural
     lgb_oof = np.zeros((len(tr_p), NUM_LABELS), dtype=np.float32)
     lgb_dv = np.zeros((len(dv_p), NUM_LABELS), dtype=np.float32)
@@ -578,7 +629,7 @@ def run_super_fusion(
 
     # Level-2 Blending + OOF-fit Defense-Score Class Multipliers (strictly zero leakage on dev!)
     print("\n5. Optimizing Level-2 Ensemble Weights & Class Multipliers strictly on Train OOF...")
-    keys = ["gated_fusion_net", "emb_logreg", "lgbm_fusion", "catboost_fusion", "xgb_fusion", "tfidf_lr_nat", "tfidf_svc"]
+    keys = ["gated_fusion_net", "emb_logreg", "cosine_knn", "lgbm_fusion", "catboost_fusion", "xgb_fusion", "tfidf_lr_nat", "tfidf_svc"]
     pid_tr = {p: i for i, p in enumerate(tr_p["prompt_id"].values)}
     pid_dv = {p: i for i, p in enumerate(dv_p["prompt_id"].values)}
     tr_idx_rows = np.array([pid_tr[p] for p in train_df["prompt_id"].values], dtype=int)
