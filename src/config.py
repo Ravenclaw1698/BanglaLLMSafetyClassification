@@ -88,6 +88,9 @@ class TrainConfig:
     focal_gamma: float = 1.5
     label_smoothing: float = 0.05
     unsafe_as_safe_penalty: float = 1.8
+    rdrop_alpha: float = 0.5  # Bidirectional KL weight for R-Drop (0 disables R-Drop)
+    use_ema: bool = True
+    ema_decay: float = 0.995
     use_class_weights: bool = True
     use_form_prefix: bool = True
     early_stopping_patience: int = 2

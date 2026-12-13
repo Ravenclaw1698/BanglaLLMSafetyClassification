@@ -25,7 +25,13 @@ from .data import (
     make_stratified_group_folds,
 )
 from .metrics import defense_score, full_evaluation_report
-from .models import AsymmetricSafetyFocalLoss, SafetyClassifier, get_llrd_optimizer_params
+from .models import (
+    AsymmetricSafetyFocalLoss,
+    ModelEMA,
+    SafetyClassifier,
+    compute_rdrop_kl,
+    get_llrd_optimizer_params,
+)
 
 
 def seed_everything(seed: int) -> None:
@@ -165,6 +171,7 @@ def train_single_split(
     best_metrics: dict = {}
     best_val_probs = np.zeros((len(val_df), 4), dtype=np.float32)
     patience_left = cfg.early_stopping_patience
+    ema = ModelEMA(model, decay=cfg.ema_decay) if cfg.use_ema else None
 
     t0 = time.time()
     for epoch in range(1, cfg.epochs + 1):
@@ -181,8 +188,14 @@ def train_single_split(
             with torch.autocast(
                 device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda")
             ):
-                logits = model(input_ids=input_ids, attention_mask=attention_mask)
-                loss = loss_fn(logits, labels) / cfg.grad_accum_steps
+                logits1 = model(input_ids=input_ids, attention_mask=attention_mask)
+                if cfg.rdrop_alpha > 0:
+                    logits2 = model(input_ids=input_ids, attention_mask=attention_mask)
+                    ce_loss = 0.5 * (loss_fn(logits1, labels) + loss_fn(logits2, labels))
+                    kl_loss = compute_rdrop_kl(logits1.float(), logits2.float())
+                    loss = (ce_loss + cfg.rdrop_alpha * kl_loss) / cfg.grad_accum_steps
+                else:
+                    loss = loss_fn(logits1, labels) / cfg.grad_accum_steps
 
             scaler.scale(loss).backward()
             running_loss += loss.item() * cfg.grad_accum_steps
@@ -194,10 +207,14 @@ def train_single_split(
                 scaler.update()
                 scheduler.step()
                 optimizer.zero_grad(set_to_none=True)
+                if ema is not None:
+                    ema.update(model)
 
             if step % 50 == 0:
                 bar.set_postfix(loss=f"{running_loss / step:.4f}")
 
+        if ema is not None:
+            ema.apply_shadow(model)
         val_probs = predict_proba(model, val_loader, device, amp_dtype, desc="eval val")
         val_metrics = defense_score(val_df, val_probs.argmax(1))
         score = val_metrics["Defense Score"]
@@ -216,7 +233,11 @@ def train_single_split(
             patience_left = cfg.early_stopping_patience
             ckpt_path.parent.mkdir(parents=True, exist_ok=True)
             torch.save(model.state_dict(), ckpt_path)
+            if ema is not None:
+                ema.restore(model)
         else:
+            if ema is not None:
+                ema.restore(model)
             patience_left -= 1
             if patience_left <= 0:
                 print(f"  Early stopping triggered at epoch {epoch}.")
@@ -323,6 +344,8 @@ def parse_args() -> TrainConfig:
     parser.add_argument("--pooling", type=str, default="attention", choices=["attention", "mean", "cls"])
     parser.add_argument("--focal-gamma", type=float, default=1.5)
     parser.add_argument("--unsafe-penalty", type=float, default=1.8)
+    parser.add_argument("--rdrop-alpha", type=float, default=0.5)
+    parser.add_argument("--no-ema", action="store_true")
     parser.add_argument("--no-form-prefix", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -344,6 +367,8 @@ def parse_args() -> TrainConfig:
         pooling=args.pooling,
         focal_gamma=args.focal_gamma,
         unsafe_as_safe_penalty=args.unsafe_penalty,
+        rdrop_alpha=args.rdrop_alpha,
+        use_ema=not args.no_ema,
         use_form_prefix=not args.no_form_prefix,
         seed=args.seed,
     )

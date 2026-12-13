@@ -42,6 +42,13 @@ where **USR** (unsafe-as-safe rate) is the fraction of unsafe prompts (labels `1
    - **Prompt-Level Cross-Form Probability Fusion**: Pools predictions across all 3 forms of each `prompt_id`
    - **Defense-Score Class Multiplier Optimization**: Tunes `[m0, m1, m2, m3]` on dev/OOF probabilities to directly maximize Defense Score and minimize USR
 
+5. **High-Ceiling Upgrades (Pushing Toward 90%+ Accuracy & Defense Score)**:
+   - **R-Drop Regularization + Exponential Moving Average (EMA)** in `src/train.py`
+   - **Joint Tri-Form Cross-Attention (`src/train_triform.py`)**: Concatenates `[BANGLA]`, `[ROMANIZED]`, and `[CODEMIXED]` of each `prompt_id` into a single 512-token sequence so self-attention attends across all 3 scripts simultaneously
+   - **4-bit QLoRA 7B–9B Multilingual LLM Classifier (`src/train_llm_lora.py`)**: Fine-tunes `Qwen/Qwen2.5-7B-Instruct` or `google/gemma-2-9b-it` with NF4 QLoRA + Asymmetric Safety Focal Loss to catch subtle adversarial jailbreaks
+   - **Level-2 Prompt-Level Meta-Stacking (`src/stacking.py`)**: Out-of-fold LogisticRegression + LightGBM meta-learner over all models × all 3 forms + entropy/disagreement/length features
+   - **Semi-Supervised Pseudo-Labeling (`src/pseudo_label.py`)**: Adds unanimous high-confidence (`>= 0.95`) `devtest` prompts for Round-2 training
+
 ## Project Structure
 
 ```text
@@ -87,6 +94,16 @@ python -m src.train --model banglabert --epochs 4 --max-len 256
 # (Optional) 5-Fold StratifiedGroupKFold CV on train + dev
 python -m src.train --model muril_base --mode cv --n-folds 5 --epochs 4
 
-# 4. Ensemble, Fuse Prompt Forms, Tune Defense Score Thresholds & Export CodaBench submission.zip
-python -m src.ensemble --models muril_base mdeberta_v3 xlmr_large banglabert --alpha 1.0
+# 4. (High-Ceiling) Joint Tri-Form Cross-Attention Models (all 3 scripts jointly in 512 tokens)
+python -m src.train_triform --model mdeberta_v3 --mode cv --epochs 5 --max-len 512
+python -m src.train_triform --model xlmr_large --mode cv --epochs 4 --max-len 512
+
+# 5. (High-Ceiling) 4-bit QLoRA 7B/9B Multilingual LLM Classifier (best for subtle jailbreaks)
+python -m src.train_llm_lora --model qwen25_7b --mode cv --epochs 3 --max-len 512
+
+# 6. Level-2 Prompt-Level Meta-Stacking (LogReg + LightGBM) & CodaBench submission_stacked.zip
+python -m src.stacking --mode cv --models muril_base mdeberta_v3 xlmr_large banglabert triform_mdeberta_v3 triform_xlmr_large llm_qwen25_7b
+
+# 7. (Optional) Round-2 High-Confidence Pseudo-Labeling
+python -m src.pseudo_label --blind-probs outputs/preds/stacked_blind.npy --threshold 0.95
 ```

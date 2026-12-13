@@ -136,6 +136,42 @@ class AsymmetricSafetyFocalLoss(nn.Module):
         return focal_loss.mean() + (self.unsafe_as_safe_penalty - 1.0) * 0.25 * usr_loss
 
 
+def compute_rdrop_kl(logits1: torch.Tensor, logits2: torch.Tensor) -> torch.Tensor:
+    """Bidirectional KL divergence between two stochastic forward passes (R-Drop)."""
+    p = F.log_softmax(logits1, dim=-1)
+    q = F.log_softmax(logits2, dim=-1)
+    p_prob = p.exp()
+    q_prob = q.exp()
+    kl_pq = F.kl_div(p, q_prob, reduction="batchmean")
+    kl_qp = F.kl_div(q, p_prob, reduction="batchmean")
+    return 0.5 * (kl_pq + kl_qp)
+
+
+class ModelEMA:
+    """Exponential Moving Average of model weights for smoother generalization."""
+
+    def __init__(self, model: nn.Module, decay: float = 0.995) -> None:
+        self.decay = decay
+        self.shadow = {k: v.detach().clone() for k, v in model.state_dict().items()}
+        self.backup: Dict[str, torch.Tensor] = {}
+
+    @torch.no_grad()
+    def update(self, model: nn.Module) -> None:
+        for k, v in model.state_dict().items():
+            if v.dtype.is_floating_point:
+                self.shadow[k].mul_(self.decay).add_(v.detach(), alpha=1.0 - self.decay)
+            else:
+                self.shadow[k].copy_(v.detach())
+
+    def apply_shadow(self, model: nn.Module) -> None:
+        self.backup = {k: v.detach().clone() for k, v in model.state_dict().items()}
+        model.load_state_dict(self.shadow)
+
+    def restore(self, model: nn.Module) -> None:
+        model.load_state_dict(self.backup)
+        self.backup = {}
+
+
 def get_llrd_optimizer_params(
     model: SafetyClassifier,
     lr: float = 2e-5,
