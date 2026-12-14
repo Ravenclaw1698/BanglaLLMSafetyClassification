@@ -76,7 +76,8 @@ BanglaLLMSafetyClassification/
 │   ├── dev.csv
 │   └── devtest.csv
 ├── notebooks/
-│   ├── BanglaKnight_EDA_and_FineTuning.ipynb   # Full EDA + Baselines + Multi-Model Fine-Tuning + Ensemble
+│   ├── BanglaKnight_Colab_AllInOne.ipynb       # ⭐ 100% self-contained single-file Google Colab notebook (zero src/ imports)
+│   ├── BanglaKnight_EDA_and_FineTuning.ipynb   # Modular EDA + Baselines + Multi-Model Fine-Tuning + Ensemble
 │   └── BanglaKnight_starter.ipynb              # Original starter notebook
 ├── src/
 │   ├── config.py           # Model registry (MuRIL, mDeBERTa-v3, XLM-R, BanglaBERT, IndicBERTv2, BGE-M3, E5-Large)
@@ -101,6 +102,13 @@ BanglaLLMSafetyClassification/
 ```
 
 ## Quick Start
+
+### Option A: One-Click Google Colab (Single Self-Contained File)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Ravenclaw1698/BanglaLLMSafetyClassification/blob/main/notebooks/BanglaKnight_Colab_AllInOne.ipynb)
+
+Or upload `notebooks/BanglaKnight_Colab_AllInOne.ipynb` directly to Google Colab, choose **Runtime → Change runtime type → GPU (T4 / L4 / A100)**, and click **Runtime → Run all**.
+
+### Option B: CLI Pipeline
 
 ```bash
 pip install -r requirements.txt
