@@ -703,8 +703,9 @@ def run_super_fusion(
         ft_names, ft_w_arr = [], np.array([])
         dv_super = dv_blend
 
-    # Fit Defense-Score class multipliers strictly on train OOF!
+    # Fit Defense-Score class multipliers strictly on train OOF (bounded m0 >= 0.60 to protect Safe recall)!
     mult_oof, oof_tuned_score = optimize_class_multipliers(train_df, oof_blend, seed=seed)
+    mult_oof[0] = max(float(mult_oof[0]), 0.60)
 
     # Evaluate 100% out-of-sample on dev!
     m_raw = defense_score(dev_df, dv_super.argmax(1))

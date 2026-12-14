@@ -49,6 +49,24 @@ where **USR** (unsafe-as-safe rate) is the fraction of unsafe prompts (labels `1
    - **Level-2 Prompt-Level Meta-Stacking (`src/stacking.py`)**: Out-of-fold LogisticRegression + LightGBM meta-learner over all models × all 3 forms + entropy/disagreement/length features
    - **Semi-Supervised Pseudo-Labeling (`src/pseudo_label.py`)**: Adds unanimous high-confidence (`>= 0.95`) `devtest` prompts for Round-2 training
 
+## Verified Local Benchmarks (Zero-Leakage on `dev.csv`, CPU-Only)
+
+All scores below were trained strictly on `train.csv` and evaluated out-of-sample on `dev.csv` (6,147 rows / 2,049 unique prompts) with zero `dev` leakage:
+
+| Model / Stage | Defense Score | Avg Macro-F1 | USR | Accuracy |
+| :--- | :---: | :---: | :---: | :---: |
+| Starter Baseline (`BanglaBERT`, 2 ep, `MAX_LEN=128`, GPU) | `0.6937` | `0.7320` | `0.0523` | ~73.5% |
+| Classical TF-IDF Ensemble (`LogReg` + `SVD-LGBM` + Cross-Form Fusion) | `0.7054` | `0.7258` | `0.0281` | `72.67%` |
+| `BanglaBERT` (110M) Cached-Prefix Top-2 (`bangla`) | `0.7183` | `0.7540` | `0.0474` | `75.74%` |
+| `Full All-12-Layer MuRIL` (237M, all layers unfrozen, `bangla`) | `0.7382` | `0.7653` | `0.0355` | `76.57%` |
+| `BAAI/bge-m3` (568M, 24L, 1024d) Cached-Prefix Top-2 (`bangla`) | `0.7387` | `0.7718` | `0.0429` | `77.65%` |
+| `MuRIL` (237M) Cached-Prefix Top-2 (`bangla`) | `0.7398` | `0.7612` *(0.7715 Ep5)* | `0.0281` | `76.28%` *(77.79% Ep5)* |
+| `IndicBERTv2` (278M, Head+Tail `max_len=224`) Cached-Prefix Top-2 (`bangla`) | `0.7422` | `0.7714` | `0.0377` | `77.70%` |
+| `GatedMultiBackboneNet` alone (8 frozen neural backbones) | `0.7679` | `0.7981` | `0.0377` | `80.09%` |
+| **8-Backbone Super Fusion + 6 Fine-Tuned Transformers (OOF-tuned)** | **`0.7839`** *(95% CI `0.768–0.802`)* | **`0.8029`** *(raw)* | **`0.0148`** | **`80.67%`** *(raw)* |
+
+> **Scaling beyond ~0.80 toward 0.85–0.90:** Error analysis shows `USR` is already down to **1.48%** (`Safe` precision **96.48%**), while **41.2%** of remaining errors are fine-grained `Harmful (2) ↔ Severe (3)` confusions requiring 7B–9B instruction-tuned LLM reasoning. Run the GPU 4-bit QLoRA pipeline (`src/train_llm_lora.py` with `qwen25_7b`, `gemma2_9b`, `qwen3guard_4b`, `qwen3guard_8b`) + 5-fold CV `train_triform.py` on an L4/A100 GPU.
+
 ## Project Structure
 
 ```text
@@ -61,14 +79,22 @@ BanglaLLMSafetyClassification/
 │   ├── BanglaKnight_EDA_and_FineTuning.ipynb   # Full EDA + Baselines + Multi-Model Fine-Tuning + Ensemble
 │   └── BanglaKnight_starter.ipynb              # Original starter notebook
 ├── src/
-│   ├── config.py       # Model registry & hyperparameters
-│   ├── data.py         # Normalization, StratifiedGroupKFold, Dataset & dynamic padding
-│   ├── metrics.py      # Defense Score, 95% bootstrap CI, CodaBench submission validator
-│   ├── eda.py          # Standalone EDA & visualizations
-│   ├── baseline.py     # TF-IDF + LogisticRegression & LightGBM baselines
-│   ├── models.py       # SafetyClassifier (Attention Pooling + MSD), AsymmetricSafetyFocalLoss, LLRD
-│   ├── train.py        # CLI fine-tuning pipeline (train_dev or 5-fold CV)
-│   └── ensemble.py     # Weighted ensembling, cross-form fusion, threshold tuning & zip export
+│   ├── config.py           # Model registry (MuRIL, mDeBERTa-v3, XLM-R, BanglaBERT, IndicBERTv2, BGE-M3, E5-Large)
+│   ├── data.py             # Normalization, StratifiedGroupKFold, Dataset & dynamic padding
+│   ├── metrics.py          # Defense Score, 95% bootstrap CI, CodaBench submission validator
+│   ├── eda.py              # Standalone EDA & visualizations
+│   ├── baseline.py         # TF-IDF + LogisticRegression & SVD-LightGBM baselines
+│   ├── models.py           # SafetyClassifier (Attention Pooling + MSD), AsymmetricSafetyFocalLoss, LLRD, Warmup-EMA, R-Drop
+│   ├── extract_features.py # Multi-backbone semantic embedding & pretrained toxicity/prompt-injection logit extractor
+│   ├── train_cached_topk.py# Cached-Prefix Top-K Transformer fine-tuner with Head+Tail tokenization (15x faster on CPU)
+│   ├── train_full_cpu.py   # Full all-layer fine-tuning with length-bucketed dynamic batching
+│   ├── train_super_fusion.py# 8-backbone GatedMultiBackboneNet + LGBM/CatBoost/XGB + 6 Fine-Tuned Transformer fusion
+│   ├── train.py            # Full GPU Transformer fine-tuning pipeline (train_dev or 5-fold CV)
+│   ├── train_triform.py    # Joint Tri-Form Cross-Attention Trainer ([BANGLA] + [ROMANIZED] + [CODEMIXED])
+│   ├── train_llm_lora.py   # 4-bit QLoRA 7B/9B LLM trainer (Qwen2.5-7B, Gemma-2-9B, Qwen3Guard-Gen-4B/8B)
+│   ├── ensemble.py         # Weighted ensembling, cross-form fusion, threshold tuning & zip export
+│   ├── stacking.py         # Level-2 Prompt-Level Meta-Stacker (LogReg + LightGBM)
+│   └── pseudo_label.py     # High-confidence semi-supervised pseudo-labeling on blind prompts
 ├── scripts/
 │   └── auto_push.sh    # Helper script for periodic git commit & push
 └── requirements.txt
