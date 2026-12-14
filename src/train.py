@@ -54,17 +54,34 @@ def predict_proba(
     device: torch.device,
     amp_dtype: torch.dtype,
     desc: str = "predict",
+    use_amp: bool = True,
 ) -> np.ndarray:
     model.eval()
     all_probs = []
     for batch in tqdm(loader, desc=desc, leave=False):
         input_ids = batch["input_ids"].to(device, non_blocking=True)
         attention_mask = batch["attention_mask"].to(device, non_blocking=True)
-        with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda")):
+        with torch.autocast(
+            device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda" and use_amp)
+        ):
             logits = model(input_ids=input_ids, attention_mask=attention_mask)
         probs = torch.softmax(logits.float(), dim=-1).cpu().numpy()
         all_probs.append(probs)
     return np.vstack(all_probs).astype(np.float32)
+
+
+def load_tokenizer_safe(hf_id: str):
+    """Avoid Colab transformers v5 tiktoken spm.model fallback crash on microsoft/mdeberta-v3-base."""
+    fallbacks = {"microsoft/mdeberta-v3-base": "MoritzLaurer/mDeBERTa-v3-base-mnli-xnli"}
+    if hf_id in fallbacks:
+        try:
+            return AutoTokenizer.from_pretrained(fallbacks[hf_id], use_fast=True)
+        except Exception:
+            pass
+    try:
+        return AutoTokenizer.from_pretrained(hf_id, use_fast=True)
+    except Exception:
+        return AutoTokenizer.from_pretrained(hf_id, use_fast=False)
 
 
 def train_single_split(
@@ -78,7 +95,8 @@ def train_single_split(
     """Fine-tune one model on train_df, select best checkpoint by Defense Score on val_df."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     amp_dtype = get_amp_dtype()
-    use_scaler = device.type == "cuda" and amp_dtype == torch.float16
+    use_amp = device.type == "cuda" and not ("deberta" in cfg.hf_id.lower() and amp_dtype == torch.float16)
+    use_scaler = use_amp and amp_dtype == torch.float16
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
 
     collator = DynamicPaddingCollator(tokenizer.pad_token_id)
@@ -141,7 +159,7 @@ def train_single_split(
         pooling=cfg.pooling,
         multi_sample_dropout=cfg.multi_sample_dropout,
         dropout=cfg.dropout,
-    ).to(device)
+    ).float().to(device)
 
     class_weights = (
         compute_class_weights(train_df["label"].values).to(device) if cfg.use_class_weights else None
@@ -186,7 +204,7 @@ def train_single_split(
             labels = batch["labels"].to(device, non_blocking=True)
 
             with torch.autocast(
-                device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda")
+                device_type=device.type, dtype=amp_dtype, enabled=use_amp
             ):
                 logits1 = model(input_ids=input_ids, attention_mask=attention_mask)
                 if cfg.rdrop_alpha > 0:
@@ -215,7 +233,7 @@ def train_single_split(
 
         if ema is not None:
             ema.apply_shadow(model)
-        val_probs = predict_proba(model, val_loader, device, amp_dtype, desc="eval val")
+        val_probs = predict_proba(model, val_loader, device, amp_dtype, desc="eval val", use_amp=use_amp)
         val_metrics = defense_score(val_df, val_probs.argmax(1))
         score = val_metrics["Defense Score"]
         print(
@@ -247,7 +265,7 @@ def train_single_split(
 
     # Load best weights for blind prediction
     model.load_state_dict(torch.load(ckpt_path, map_location=device))
-    blind_probs = predict_proba(model, blind_loader, device, amp_dtype, desc=f"predict {cfg.phase}")
+    blind_probs = predict_proba(model, blind_loader, device, amp_dtype, desc=f"predict {cfg.phase}", use_amp=use_amp)
     return best_val_probs, blind_probs, best_metrics
 
 
@@ -256,7 +274,7 @@ def run_training(cfg: TrainConfig) -> None:
     seed_everything(cfg.seed)
 
     train_df, dev_df, blind_df = load_datasets(cfg.data_dir, phase=cfg.phase)
-    tokenizer = AutoTokenizer.from_pretrained(cfg.hf_id)
+    tokenizer = load_tokenizer_safe(cfg.hf_id)
 
     preds_dir = cfg.output_dir / "preds"
     ckpt_dir = cfg.output_dir / "checkpoints"

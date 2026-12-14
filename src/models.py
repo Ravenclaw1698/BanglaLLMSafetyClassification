@@ -52,7 +52,7 @@ class SafetyClassifier(nn.Module):
         super().__init__()
         self.config = AutoConfig.from_pretrained(model_id)
         self.config.update({"output_hidden_states": False})
-        self.backbone = AutoModel.from_pretrained(model_id, config=self.config)
+        self.backbone = AutoModel.from_pretrained(model_id, config=self.config, torch_dtype=torch.float32)
         hidden_size = self.config.hidden_size
 
         self.pooling_type = pooling
@@ -112,6 +112,7 @@ class AsymmetricSafetyFocalLoss(nn.Module):
         self.unsafe_as_safe_penalty = unsafe_as_safe_penalty
 
     def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        logits = logits.float()
         # 1. Smoothed class-weighted cross-entropy per sample
         ce = F.cross_entropy(
             logits,

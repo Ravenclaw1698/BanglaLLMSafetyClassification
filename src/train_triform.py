@@ -31,7 +31,7 @@ from .models import (
     compute_rdrop_kl,
     get_llrd_optimizer_params,
 )
-from .train import get_amp_dtype, predict_proba, seed_everything
+from .train import get_amp_dtype, load_tokenizer_safe, predict_proba, seed_everything
 
 
 def pivot_to_triform(df: pd.DataFrame, use_bangla_normalizer: bool = False) -> pd.DataFrame:
@@ -90,7 +90,8 @@ def train_triform_split(
 ) -> Tuple[np.ndarray, np.ndarray]:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     amp_dtype = get_amp_dtype()
-    use_scaler = device.type == "cuda" and amp_dtype == torch.float16
+    use_amp = device.type == "cuda" and not ("deberta" in cfg.hf_id.lower() and amp_dtype == torch.float16)
+    use_scaler = use_amp and amp_dtype == torch.float16
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
     collator = DynamicPaddingCollator(tokenizer.pad_token_id)
 
@@ -107,7 +108,7 @@ def train_triform_split(
         pooling=cfg.pooling,
         multi_sample_dropout=cfg.multi_sample_dropout,
         dropout=cfg.dropout,
-    ).to(device)
+    ).float().to(device)
 
     class_weights = compute_class_weights(tr_prompt_df["label"].values).to(device) if cfg.use_class_weights else None
     loss_fn = AsymmetricSafetyFocalLoss(
@@ -140,7 +141,7 @@ def train_triform_split(
             am = batch["attention_mask"].to(device, non_blocking=True)
             y = batch["labels"].to(device, non_blocking=True)
 
-            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda")):
+            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                 logits1 = model(input_ids=ii, attention_mask=am)
                 if cfg.rdrop_alpha > 0:
                     logits2 = model(input_ids=ii, attention_mask=am)
@@ -166,7 +167,7 @@ def train_triform_split(
 
         if ema is not None:
             ema.apply_shadow(model)
-        va_prompt_probs = predict_proba(model, va_loader, device, amp_dtype, desc="eval triform val")
+        va_prompt_probs = predict_proba(model, va_loader, device, amp_dtype, desc="eval triform val", use_amp=use_amp)
         va_row_probs = expand_prompt_probs_to_rows(va_row_df, va_prompt_df, va_prompt_probs)
         m = defense_score(va_row_df, va_row_probs.argmax(1))
         print(
@@ -192,7 +193,7 @@ def train_triform_split(
 
     print(f"Finished triform:{cfg.model_key} in {(time.time() - t0) / 60:.1f} min (best Defense={best_score:.4f})")
     model.load_state_dict(torch.load(ckpt_path, map_location=device))
-    bl_prompt_probs = predict_proba(model, bl_loader, device, amp_dtype, desc=f"predict triform {cfg.phase}")
+    bl_prompt_probs = predict_proba(model, bl_loader, device, amp_dtype, desc=f"predict triform {cfg.phase}", use_amp=use_amp)
     return best_va_prompt_probs, bl_prompt_probs
 
 
@@ -201,7 +202,7 @@ def run_triform_training(cfg: TrainConfig) -> None:
     seed_everything(cfg.seed)
 
     train_df, dev_df, blind_df = load_datasets(cfg.data_dir, phase=cfg.phase)
-    tokenizer = AutoTokenizer.from_pretrained(cfg.hf_id)
+    tokenizer = load_tokenizer_safe(cfg.hf_id)
 
     preds_dir = cfg.output_dir / "preds"
     ckpt_dir = cfg.output_dir / "checkpoints"
