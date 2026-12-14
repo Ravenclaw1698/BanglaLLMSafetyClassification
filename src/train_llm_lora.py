@@ -42,6 +42,8 @@ RECOMMENDED_LLMS = {
     "qwen25_7b": "Qwen/Qwen2.5-7B-Instruct",
     "gemma2_9b": "google/gemma-2-9b-it",
     "qwen25_3b": "Qwen/Qwen2.5-3B-Instruct",
+    "qwen3guard_4b": "Qwen/Qwen3Guard-Gen-4B",
+    "qwen3guard_8b": "Qwen/Qwen3Guard-Gen-8B",
 }
 
 

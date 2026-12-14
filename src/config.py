@@ -59,6 +59,22 @@ MODEL_REGISTRY: Dict[str, Dict[str, object]] = {
         "recommended_batch": 32,
         "normalize_bangla": False,
     },
+    "bge_m3": {
+        "hf_id": "BAAI/bge-m3",
+        "description": "BGE-M3 (568M, 24L, 1024d): 100-language SOTA dense multilingual encoder with strong Bangla/Indic coverage.",
+        "recommended_lr": 1.2e-5,
+        "recommended_max_len": 256,
+        "recommended_batch": 8,
+        "normalize_bangla": False,
+    },
+    "e5_large": {
+        "hf_id": "intfloat/multilingual-e5-large",
+        "description": "Multilingual-E5-Large (560M, 24L, 1024d): XLM-R-Large contrastively trained on 1B+ multilingual pairs.",
+        "recommended_lr": 1.2e-5,
+        "recommended_max_len": 256,
+        "recommended_batch": 8,
+        "normalize_bangla": False,
+    },
 }
 
 

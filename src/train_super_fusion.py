@@ -530,16 +530,16 @@ def run_super_fusion(
         level1_models[k] = v
 
     # Learner A: GatedMultiBackboneNet (3 seeds averaged for variance reduction!)
-    print("\n3. Training GatedMultiBackboneNet (5-fold CV x 2 seeds)...")
+    print("\n3. Training GatedMultiBackboneNet (5-fold CV x 3 seeds)...")
     gnn_oof = np.zeros((len(tr_p), NUM_LABELS), dtype=np.float32)
     gnn_dv = np.zeros((len(dv_p), NUM_LABELS), dtype=np.float32)
     gnn_bl = np.zeros((len(bl_p), NUM_LABELS), dtype=np.float32) if has_bl_all else None
-    for s_off in [0, 100]:
-        o_s, d_s, b_s = train_gated_fusion_cv(nn_blocks, y_tr, folds, epochs=32, lr=1.2e-3, seed=seed + s_off)
-        gnn_oof += o_s / 2.0
-        gnn_dv += d_s / 2.0
+    for s_off in [0, 100, 200]:
+        o_s, d_s, b_s = train_gated_fusion_cv(nn_blocks, y_tr, folds, epochs=36, lr=1.0e-3, seed=seed + s_off)
+        gnn_oof += o_s / 3.0
+        gnn_dv += d_s / 3.0
         if has_bl_all and b_s is not None and gnn_bl is not None:
-            gnn_bl += b_s / 2.0
+            gnn_bl += b_s / 3.0
     level1_models["gated_fusion_net"] = (gnn_oof, gnn_dv, gnn_bl)
     eval_prompt_probs("gated_fusion_net", gnn_oof, gnn_dv)
 
@@ -645,7 +645,12 @@ def run_super_fusion(
 
     # Level-2 Blending + OOF-fit Defense-Score Class Multipliers (strictly zero leakage on dev!)
     print("\n5. Optimizing Level-2 Ensemble Weights & Class Multipliers strictly on Train OOF...")
-    keys = ["gated_fusion_net", "emb_logreg", "cosine_knn", "lgbm_fusion", "catboost_fusion", "xgb_fusion", "tfidf_lr_nat", "tfidf_svc"]
+    keys = ["gated_fusion_net", "emb_logreg", "lgbm_fusion", "catboost_fusion", "xgb_fusion", "tfidf_lr_nat", "tfidf_svc"]
+    preds_dir = out_dir / "preds"
+    preds_dir.mkdir(parents=True, exist_ok=True)
+    for k in keys:
+        np.save(preds_dir / f"l1_{k}_oof.npy", level1_models[k][0])
+        np.save(preds_dir / f"l1_{k}_dev.npy", level1_models[k][1])
     pid_tr = {p: i for i, p in enumerate(tr_p["prompt_id"].values)}
     pid_dv = {p: i for i, p in enumerate(dv_p["prompt_id"].values)}
     pid_bl = {p: i for i, p in enumerate(bl_p["prompt_id"].values)}
@@ -685,15 +690,15 @@ def run_super_fusion(
                 f"DEV Def={m_fn['Defense Score']:.4f} (AvgF1={m_fn['Average F1']:.4f}, USR={m_fn['USR']:.4f}, Acc={(dev_df['label'].values==extra_ft_dv[fn].argmax(1)).mean():.4f})"
             )
             if fn.endswith("_romanized"):
-                ft_w.append(0.3)
+                ft_w.append(0.15)
             elif fn.endswith("_codemixed"):
-                ft_w.append(0.5)
+                ft_w.append(0.4)
             else:
                 ft_w.append(1.0)
         ft_w_arr = np.array(ft_w, dtype=np.float32)
         ft_w_arr /= ft_w_arr.sum()
         ft_dv_mean = sum(w * extra_ft_dv[fn] for w, fn in zip(ft_w_arr, ft_names))
-        dv_super = 0.45 * dv_blend + 0.55 * ft_dv_mean
+        dv_super = 0.50 * dv_blend + 0.50 * ft_dv_mean
     else:
         ft_names, ft_w_arr = [], np.array([])
         dv_super = dv_blend
@@ -753,7 +758,7 @@ def run_super_fusion(
         bl_blend = sum(w * level1_models[k][2][bl_idx_rows] for w, k in zip(weights, keys))
         if ft_names:
             ft_bl_mean = sum(w * extra_ft_bl[fn] for w, fn in zip(ft_w_arr, ft_names))
-            bl_super = 0.45 * bl_blend + 0.55 * ft_bl_mean
+            bl_super = 0.50 * bl_blend + 0.50 * ft_bl_mean
         else:
             bl_super = bl_blend
         np.save(preds_dir / "super_fusion_blind.npy", bl_super)
